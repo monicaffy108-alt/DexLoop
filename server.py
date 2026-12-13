@@ -25,8 +25,16 @@ class Handler(SimpleHTTPRequestHandler):
             with urllib.request.urlopen(req,timeout=40) as r: result=json.load(r)
             call=next(x for x in result['output'] if x['type']=='function_call' and x['name']=='select_profile'); args=json.loads(call['arguments'])
             if args['profile'] not in allowed or not isinstance(args['reason'],str): raise ValueError('Invalid model output')
-            return self.reply(200,args)
-        except urllib.error.HTTPError as ex: return self.reply(502,{'error':f'OpenAI API HTTP {ex.code}; check model access and billing'})
+            return self.reply(200,{**args,'model':result.get('model',MODEL),'usage':result.get('usage',{})})
+        except urllib.error.HTTPError as ex:
+            try:
+                info=json.loads(ex.read(65536)).get('error',{})
+                code=str(info.get('code') or info.get('type') or 'unknown')[:100]
+                if not all(c.isalnum() or c in '_-' for c in code): code='unknown'
+            except Exception: code='unknown'
+            hints={'insufficient_quota':'API quota unavailable; check billing and project budget','rate_limit_exceeded':'Rate limit exceeded; wait before retrying and check project limits','model_not_found':'Model unavailable; check OPENAI_MODEL and account access','invalid_api_key':'Invalid API key; check server configuration'}
+            hint=hints.get(code,'Check API billing, limits, and model access' if ex.code==429 else 'Check API configuration')
+            return self.reply(ex.code if ex.code in (401,403,429) else 502,{'error':f'OpenAI API HTTP {ex.code}: {code}. {hint}','upstream_status':ex.code,'upstream_code':code})
         except Exception as ex: return self.reply(400,{'error':type(ex).__name__+': '+str(ex)[:200]})
 if __name__=='__main__':
     print('DexLoop Studio: http://127.0.0.1:8765'); ThreadingHTTPServer(('127.0.0.1',8765),Handler).serve_forever()
